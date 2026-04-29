@@ -2,6 +2,20 @@
 
 `stlwrap` wraps a flat STL mesh around a cylinder and writes a new STL file.
 
+## Prerequisites
+
+### CLI
+
+- Rust toolchain with `cargo` (`rustup` recommended)
+
+### Web/WASM
+
+- Rust toolchain with `cargo`
+- Rust target: `wasm32-unknown-unknown`
+- `wasm-bindgen` CLI (`cargo install wasm-bindgen-cli`)
+- Vendored Three.js files present in `web/vendor/`
+- Python 3 (for local static serving with `python3 -m http.server`)
+
 ## CLI usage
 
 Build:
@@ -39,6 +53,41 @@ Axis mapping options:
 There are 6 valid axis mappings (3 choices for angle axis, then 2 for radius).
 Default is `--angle-axis x --radius-axis y` (so `z` is height), matching the
 original behavior.
+
+## Web interface (client-side + wasm)
+
+A browser UI lives in `web/` and runs entirely client-side. It can:
+
+- load an STL file from disk
+- set the same wrapping parameters (`max-length`, angle axis, radius axis)
+- render a pannable/zoomable 3D preview
+- toggle between original and wrapped meshes
+- download wrapped STL output
+
+The heavy lifting is done by compiling this crate to WebAssembly.
+
+### Build web assets
+
+Build everything for web:
+
+```bash
+make web
+```
+
+This will:
+
+- compile wasm from Rust
+- generate JS/wasm bindings under `web/wasm/`
+
+### Run locally
+
+Serve the `web/` directory over HTTP (recommended for wasm):
+
+```bash
+python3 -m http.server 8000 --directory web
+```
+
+Then open <http://localhost:8000/>.
 
 ## Library usage
 

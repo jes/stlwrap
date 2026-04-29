@@ -16,7 +16,7 @@ fn default_output_filename(input: &str) -> String {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let matches = App::new("stlwrap")
-        .version("0.2.0")
+        .version("0.2.1")
         .author("James Stanley <james@incoherency.co.uk>")
         .about("Wrap an STL file into a cylinder")
         .usage("stlwrap [OPTIONS] <FILE>")
@@ -80,6 +80,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             max_length,
             angle_axis,
             radius_axis,
+            origin_offset: [0.0, 0.0, 0.0],
         },
     )?;
     Ok(())

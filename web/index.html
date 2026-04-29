@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>stlwrap web</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+      color: #111;
+      background: #f5f5f5;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 12px;
+      height: 100vh;
+      padding: 12px;
+      box-sizing: border-box;
+    }
+    .panel {
+      background: #fff;
+      border: 1px solid #ddd;
+      padding: 12px;
+      overflow: auto;
+    }
+    .viewer {
+      background: #fff;
+      border: 1px solid #ddd;
+      position: relative;
+      overflow: hidden;
+    }
+    .field {
+      margin-bottom: 10px;
+    }
+    label {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+    input, select, button {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px;
+      font-size: 14px;
+    }
+    button {
+      cursor: pointer;
+    }
+    .inline {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .inline input[type="radio"] {
+      width: auto;
+    }
+    #status {
+      font-size: 13px;
+      white-space: pre-wrap;
+      color: #333;
+      margin-top: 8px;
+    }
+    #status.error {
+      color: #b00020;
+      font-weight: 700;
+    }
+    .working {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0;
+      font-size: 13px;
+      color: #333;
+    }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid #d4d4d4;
+      border-top-color: #333;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .byline {
+      margin-top: 14px;
+      font-size: 12px;
+      color: #444;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="panel">
+      <h2>stlwrap</h2>
+      <div class="field">
+        <label for="fileInput">Input STL</label>
+        <input id="fileInput" type="file" accept=".stl,.STL">
+      </div>
+      <div class="field">
+        <label for="maxLength">Max triangle side length</label>
+        <input id="maxLength" type="number" step="any" min="0" value="1">
+        <div style="font-size:12px;color:#555;margin-top:4px;">In model units (e.g. mm)</div>
+      </div>
+      <div class="field">
+        <label for="angleAxis">Angle axis</label>
+        <select id="angleAxis">
+          <option value="x">x</option>
+          <option value="y">y</option>
+          <option value="z">z</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="radiusAxis">Radius axis</label>
+        <select id="radiusAxis">
+          <option value="x">x</option>
+          <option value="y" selected>y</option>
+          <option value="z">z</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Origin offset (drag axes in 3D view)</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <input id="originX" type="number" step="any" value="0">
+          <input id="originY" type="number" step="any" value="0">
+          <input id="originZ" type="number" step="any" value="0">
+        </div>
+      </div>
+      <div class="field">
+        <button id="wrapBtn" type="button">Wrap STL</button>
+      </div>
+      <div id="workingRow" class="working">
+        <div class="spinner" aria-hidden="true"></div>
+        <div>Wrapping... <span id="elapsed">0.0s</span> (<span id="progressPct">0.0%</span>)</div>
+      </div>
+      <div class="field">
+        <button id="cancelBtn" type="button" disabled>Cancel wrap</button>
+      </div>
+      <div class="field">
+        <button id="downloadBtn" type="button" disabled>Download wrapped STL</button>
+      </div>
+      <div class="inline">
+        <input id="showOriginal" type="radio" name="viewMode" value="original" checked>
+        <label for="showOriginal">Show original</label>
+      </div>
+      <div class="inline">
+        <input id="showWrapped" type="radio" name="viewMode" value="wrapped">
+        <label for="showWrapped">Show wrapped</label>
+      </div>
+      <div id="status">Load an STL file to begin.</div>
+      <div class="byline">By <a href="https://incoherency.co.uk/" target="_blank" rel="noopener noreferrer">James Stanley</a></div>
+    </div>
+    <div id="viewer" class="viewer"></div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

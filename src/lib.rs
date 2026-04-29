@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::io::{Read, Seek, Write};
+use std::io::{Cursor, Read, Seek, Write};
 
 use stl_io::{IndexedMesh, Normal, Triangle, Vertex};
 
@@ -9,6 +9,7 @@ pub struct WrapConfig {
     pub max_length: f32,
     pub angle_axis: Axis,
     pub radius_axis: Axis,
+    pub origin_offset: [f32; 3],
 }
 
 impl Default for WrapConfig {
@@ -17,6 +18,7 @@ impl Default for WrapConfig {
             max_length: 1.0,
             angle_axis: Axis::X,
             radius_axis: Axis::Y,
+            origin_offset: [0.0, 0.0, 0.0],
         }
     }
 }
@@ -93,6 +95,7 @@ struct WrapState {
     angle_axis: Axis,
     radius_axis: Axis,
     height_axis: Axis,
+    flip_winding: bool,
 }
 
 impl WrapState {
@@ -125,6 +128,7 @@ impl WrapState {
             .copied()
             .find(|a| *a != config.angle_axis && *a != config.radius_axis)
             .unwrap_or(Axis::Z);
+        let flip_winding = permutation_is_odd(config.angle_axis, config.radius_axis, height_axis);
 
         Ok(Self {
             min_angle_axis,
@@ -133,6 +137,7 @@ impl WrapState {
             angle_axis: config.angle_axis,
             radius_axis: config.radius_axis,
             height_axis,
+            flip_winding,
         })
     }
 
@@ -173,6 +178,13 @@ pub fn wrap_stl_reader_writer<R: Read + Seek, W: Write>(
     Ok(())
 }
 
+pub fn wrap_stl_bytes(input: &[u8], config: WrapConfig) -> Result<Vec<u8>, WrapError> {
+    let mut reader = Cursor::new(input);
+    let mut output = Vec::new();
+    wrap_stl_reader_writer(&mut reader, &mut output, config)?;
+    Ok(output)
+}
+
 pub fn wrap_indexed_mesh(mesh: &IndexedMesh, max_length: f32) -> Result<Vec<Triangle>, WrapError> {
     wrap_indexed_mesh_with_config(
         mesh,
@@ -187,18 +199,58 @@ pub fn wrap_indexed_mesh_with_config(
     mesh: &IndexedMesh,
     config: WrapConfig,
 ) -> Result<Vec<Triangle>, WrapError> {
+    wrap_indexed_mesh_with_progress(mesh, config, |_, _| {})
+}
+
+pub fn wrap_indexed_mesh_with_progress<F>(
+    mesh: &IndexedMesh,
+    config: WrapConfig,
+    mut on_top_level_progress: F,
+) -> Result<Vec<Triangle>, WrapError>
+where
+    F: FnMut(usize, usize),
+{
     let mut triangles = Vec::with_capacity(mesh.faces.len());
+    let ox = config.origin_offset[0];
+    let oy = config.origin_offset[1];
+    let oz = config.origin_offset[2];
     for face in &mesh.faces {
+        let v0 = mesh.vertices[face.vertices[0]];
+        let v1 = mesh.vertices[face.vertices[1]];
+        let v2 = mesh.vertices[face.vertices[2]];
         triangles.push(Triangle {
             normal: face.normal,
             vertices: [
-                mesh.vertices[face.vertices[0]],
-                mesh.vertices[face.vertices[1]],
-                mesh.vertices[face.vertices[2]],
+                Vertex::new([v0[0] - ox, v0[1] - oy, v0[2] - oz]),
+                Vertex::new([v1[0] - ox, v1[1] - oy, v1[2] - oz]),
+                Vertex::new([v2[0] - ox, v2[1] - oy, v2[2] - oz]),
             ],
         });
     }
-    wrap_triangles_with_config(&triangles, config)
+    let state = WrapState::from_triangles(&triangles, config)?;
+    let total = triangles.len();
+    let mut subdivided = Vec::new();
+    for (i, t) in triangles.iter().enumerate() {
+        subdivide(t.clone(), &state, &mut subdivided);
+        on_top_level_progress(i + 1, total);
+    }
+
+    let mut wrapped = Vec::with_capacity(subdivided.len());
+    for t in subdivided {
+        let v1 = state.wrap_vertex(t.vertices[0]);
+        let v2 = state.wrap_vertex(t.vertices[1]);
+        let v3 = state.wrap_vertex(t.vertices[2]);
+        let (w1, w2, w3) = if state.flip_winding {
+            (v1, v3, v2)
+        } else {
+            (v1, v2, v3)
+        };
+        wrapped.push(Triangle {
+            normal: tri_normal(w1, w2, w3),
+            vertices: [w1, w2, w3],
+        });
+    }
+    Ok(wrapped)
 }
 
 pub fn wrap_triangles(input: &[Triangle], max_length: f32) -> Result<Vec<Triangle>, WrapError> {
@@ -226,12 +278,88 @@ pub fn wrap_triangles_with_config(
         let v1 = state.wrap_vertex(t.vertices[0]);
         let v2 = state.wrap_vertex(t.vertices[1]);
         let v3 = state.wrap_vertex(t.vertices[2]);
+        let (w1, w2, w3) = if state.flip_winding {
+            (v1, v3, v2)
+        } else {
+            (v1, v2, v3)
+        };
         wrapped.push(Triangle {
-            normal: tri_normal(v1, v2, v3),
-            vertices: [v1, v2, v3],
+            normal: tri_normal(w1, w2, w3),
+            vertices: [w1, w2, w3],
         });
     }
     Ok(wrapped)
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_api {
+    use std::io::Cursor;
+
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsValue;
+
+    use crate::{Axis, WrapConfig};
+
+    #[wasm_bindgen]
+    pub fn wrap_stl_bytes_wasm(
+        input: &[u8],
+        max_length: f32,
+        angle_axis: &str,
+        radius_axis: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let angle_axis = Axis::parse(angle_axis)
+            .ok_or_else(|| JsValue::from_str("invalid angle-axis: expected x, y, or z"))?;
+        let radius_axis = Axis::parse(radius_axis)
+            .ok_or_else(|| JsValue::from_str("invalid radius-axis: expected x, y, or z"))?;
+        crate::wrap_stl_bytes(
+            input,
+            WrapConfig {
+                max_length,
+                angle_axis,
+                radius_axis,
+                ..WrapConfig::default()
+            },
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn wrap_stl_bytes_wasm_with_progress(
+        input: &[u8],
+        max_length: f32,
+        angle_axis: &str,
+        radius_axis: &str,
+        origin_x: f32,
+        origin_y: f32,
+        origin_z: f32,
+        on_progress: &js_sys::Function,
+    ) -> Result<Vec<u8>, JsValue> {
+        let angle_axis = Axis::parse(angle_axis)
+            .ok_or_else(|| JsValue::from_str("invalid angle-axis: expected x, y, or z"))?;
+        let radius_axis = Axis::parse(radius_axis)
+            .ok_or_else(|| JsValue::from_str("invalid radius-axis: expected x, y, or z"))?;
+        let config = WrapConfig {
+            max_length,
+            angle_axis,
+            radius_axis,
+            origin_offset: [origin_x, origin_y, origin_z],
+        };
+
+        let mut reader = Cursor::new(input);
+        let mut output = Vec::new();
+        let mesh = stl_io::read_stl(&mut reader).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let wrapped = crate::wrap_indexed_mesh_with_progress(&mesh, config, |done, total| {
+            let _ = on_progress.call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(done as f64),
+                &JsValue::from_f64(total as f64),
+            );
+        })
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        stl_io::write_stl(&mut output, wrapped.iter())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(output)
+    }
 }
 
 fn side_length(v1: Vertex, v2: Vertex) -> f32 {
@@ -345,6 +473,19 @@ fn tri_normal(v1: Vertex, v2: Vertex, v3: Vertex) -> Normal {
     Normal::new([nx / len, ny / len, nz / len])
 }
 
+fn permutation_is_odd(a0: Axis, a1: Axis, a2: Axis) -> bool {
+    let p = [a0.index(), a1.index(), a2.index()];
+    let mut inversions = 0;
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            if p[i] > p[j] {
+                inversions += 1;
+            }
+        }
+    }
+    inversions % 2 == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +556,7 @@ mod tests {
                 max_length: 100.0,
                 angle_axis: Axis::Y,
                 radius_axis: Axis::Z,
+                ..WrapConfig::default()
             },
         )
         .unwrap();
@@ -436,6 +578,7 @@ mod tests {
                 max_length: 1.0,
                 angle_axis: Axis::X,
                 radius_axis: Axis::X,
+                ..WrapConfig::default()
             },
         )
         .unwrap_err();
