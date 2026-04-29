@@ -22,7 +22,13 @@ Or with the copied binary from `make`:
 ./stlwrap -m 1.0 input.stl
 ```
 
-Output is written to `input.stl.wrap`.
+Output defaults to:
+
+- `input.stl` -> `input.wrap.stl`
+- `input.STL` -> `input.wrap.stl`
+- `input` -> `input.wrap.stl`
+
+Or specify a custom output file with `-o/--output`.
 
 Axis mapping options:
 
