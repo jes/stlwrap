@@ -95,7 +95,9 @@ struct WrapState {
     angle_axis: Axis,
     radius_axis: Axis,
     height_axis: Axis,
-    flip_winding: bool,
+    /// Swap two output vertices when Jacobian det is negative for **positive** radius-coordinate
+    /// geometry (combined axis permutation and cylindrical map \( -r\theta' \)).
+    invert_winding_positive_r: bool,
 }
 
 impl WrapState {
@@ -128,7 +130,13 @@ impl WrapState {
             .copied()
             .find(|a| *a != config.angle_axis && *a != config.radius_axis)
             .unwrap_or(Axis::Z);
-        let flip_winding = permutation_is_odd(config.angle_axis, config.radius_axis, height_axis);
+        // Output is always assembled as (radius*cos(theta), radius*sin(theta), height) in XYZ.
+        // The cylindrical map (a,r,h)->(x,y,h) has Jacobian det -r*theta'(a): sign flips when the
+        // source radius coordinate is negative vs positive. Axis permutation adds another sign.
+        // `invert_winding_positive_r` fixes winding for r>0 (and r<0 via XOR in
+        // [`Self::invert_output_winding_for_triangle`]).
+        let invert_winding_positive_r =
+            !permutation_is_odd(config.angle_axis, config.radius_axis, height_axis);
 
         Ok(Self {
             min_angle_axis,
@@ -137,8 +145,18 @@ impl WrapState {
             angle_axis: config.angle_axis,
             radius_axis: config.radius_axis,
             height_axis,
-            flip_winding,
+            invert_winding_positive_r,
         })
+    }
+
+    /// Vertex order after wrapping: swap two corners when this is true so STL winding matches
+    /// the source mesh (handles axis choice and sign of radius coordinate on this triangle).
+    fn invert_output_winding_for_triangle(&self, source: &Triangle) -> bool {
+        let ri = self.radius_axis.index();
+        let r_sum = source.vertices[0][ri]
+            + source.vertices[1][ri]
+            + source.vertices[2][ri];
+        self.invert_winding_positive_r ^ r_sum.is_sign_negative()
     }
 
     fn x_to_angle(&self, x: f32) -> f32 {
@@ -240,7 +258,8 @@ where
         let v1 = state.wrap_vertex(t.vertices[0]);
         let v2 = state.wrap_vertex(t.vertices[1]);
         let v3 = state.wrap_vertex(t.vertices[2]);
-        let (w1, w2, w3) = if state.flip_winding {
+        let flip = state.invert_output_winding_for_triangle(&t);
+        let (w1, w2, w3) = if flip {
             (v1, v3, v2)
         } else {
             (v1, v2, v3)
@@ -278,7 +297,8 @@ pub fn wrap_triangles_with_config(
         let v1 = state.wrap_vertex(t.vertices[0]);
         let v2 = state.wrap_vertex(t.vertices[1]);
         let v3 = state.wrap_vertex(t.vertices[2]);
-        let (w1, w2, w3) = if state.flip_winding {
+        let flip = state.invert_output_winding_for_triangle(&t);
+        let (w1, w2, w3) = if flip {
             (v1, v3, v2)
         } else {
             (v1, v2, v3)
@@ -583,5 +603,143 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, WrapError::DuplicateAxes { .. }));
+    }
+
+    /// Build `v` with coordinates `(angle_coord, radius_coord, height_coord)` placed on the STL
+    /// axes defined by `(angle_axis, radius_axis, height_axis)`.
+    fn vertex_on_axes(
+        angle_axis: Axis,
+        radius_axis: Axis,
+        height_axis: Axis,
+        angle_coord: f32,
+        radius_coord: f32,
+        height_coord: f32,
+    ) -> Vertex {
+        let mut coords = [0f32; 3];
+        coords[angle_axis.index()] = angle_coord;
+        coords[radius_axis.index()] = radius_coord;
+        coords[height_axis.index()] = height_coord;
+        Vertex::new(coords)
+    }
+
+    /// Two-triangle mesh whose angle coordinate spans `[0, 100]` regardless of angle axis choice.
+    fn span_mesh(angle_axis: Axis, radius_axis: Axis, height_axis: Axis) -> [Triangle; 2] {
+        let a_min = vertex_on_axes(angle_axis, radius_axis, height_axis, 0.0, 2.0, 0.0);
+        let a_max = vertex_on_axes(angle_axis, radius_axis, height_axis, 100.0, 2.0, 0.0);
+        let interior = vertex_on_axes(angle_axis, radius_axis, height_axis, 50.0, 5.0, 1.0);
+        [
+            Triangle {
+                normal: Normal::new([0.0, 0.0, 1.0]),
+                vertices: [a_min, a_max, interior],
+            },
+            Triangle {
+                normal: Normal::new([0.0, 0.0, 1.0]),
+                vertices: [a_min, interior, a_max],
+            },
+        ]
+    }
+
+    fn scalar_triple(u: Vertex, v: Vertex, w: Vertex) -> f32 {
+        let cx = u[1] * v[2] - u[2] * v[1];
+        let cy = u[2] * v[0] - u[0] * v[2];
+        let cz = u[0] * v[1] - u[1] * v[0];
+        cx * w[0] + cy * w[1] + cz * w[2]
+    }
+
+    #[test]
+    fn winding_preserves_orientation_for_all_axis_maps() {
+        let eps = 1e-3f32;
+        let angle_axes = [Axis::X, Axis::Y, Axis::Z];
+        for &angle_axis in &angle_axes {
+            for &radius_axis in &angle_axes {
+                if angle_axis == radius_axis {
+                    continue;
+                }
+                let height_axis = [Axis::X, Axis::Y, Axis::Z]
+                    .iter()
+                    .cloned()
+                    .find(|&a| a != angle_axis && a != radius_axis)
+                    .expect("distinct angle and radius leave one height axis");
+
+                let tris = span_mesh(angle_axis, radius_axis, height_axis);
+                let state = WrapState::from_triangles(
+                    &tris,
+                    WrapConfig {
+                        max_length: 1e9,
+                        angle_axis,
+                        radius_axis,
+                        origin_offset: [0.0, 0.0, 0.0],
+                    },
+                )
+                .unwrap();
+
+                for &r_mag in &[2.0f32, -2.0f32] {
+                    let v0 = vertex_on_axes(
+                        angle_axis,
+                        radius_axis,
+                        height_axis,
+                        50.0,
+                        r_mag,
+                        3.0,
+                    );
+                    let mut da = [0f32; 3];
+                    da[angle_axis.index()] = eps;
+                    let mut dr = [0f32; 3];
+                    dr[radius_axis.index()] = eps;
+                    let v_angle = Vertex::new([
+                        v0[0] + da[0],
+                        v0[1] + da[1],
+                        v0[2] + da[2],
+                    ]);
+                    let v_radius = Vertex::new([
+                        v0[0] + dr[0],
+                        v0[1] + dr[1],
+                        v0[2] + dr[2],
+                    ]);
+
+                    let mut dh = [0f32; 3];
+                    dh[height_axis.index()] = eps;
+                    let v_height = Vertex::new([
+                        v0[0] + dh[0],
+                        v0[1] + dh[1],
+                        v0[2] + dh[2],
+                    ]);
+
+                    let da_v = Vertex::new(da);
+                    let dr_v = Vertex::new(dr);
+                    let dh_v = Vertex::new(dh);
+                    let triple_in = scalar_triple(da_v, dr_v, dh_v);
+
+                    let w0 = state.wrap_vertex(v0);
+                    let w_a = state.wrap_vertex(v_angle);
+                    let w_r = state.wrap_vertex(v_radius);
+                    let w_h = state.wrap_vertex(v_height);
+
+                    let probe = Triangle {
+                        normal: Normal::new([0.0, 0.0, 1.0]),
+                        vertices: [v0, v_angle, v_radius],
+                    };
+                    let flip = state.invert_output_winding_for_triangle(&probe);
+                    let (tw0, tw1, tw2) = if flip {
+                        (w0, w_r, w_a)
+                    } else {
+                        (w0, w_a, w_r)
+                    };
+                    let e1 = Vertex::new([tw1[0] - tw0[0], tw1[1] - tw0[1], tw1[2] - tw0[2]]);
+                    let e2 = Vertex::new([tw2[0] - tw0[0], tw2[1] - tw0[1], tw2[2] - tw0[2]]);
+                    let e3 = Vertex::new([w_h[0] - w0[0], w_h[1] - w0[1], w_h[2] - w0[2]]);
+                    let triple_out = scalar_triple(e1, e2, e3);
+
+                    assert!(
+                        triple_in.signum() == triple_out.signum()
+                            && triple_in.abs() > 1e-15
+                            && triple_out.abs() > 1e-17,
+                        "Jacobian orientation not preserved for angle={angle_axis:?} radius={radius_axis:?} r_mag={r_mag}: \
+                         triple_in={triple_in} triple_out={triple_out} flip={}",
+                        flip,
+                    );
+                }
+            }
+        }
     }
 }
